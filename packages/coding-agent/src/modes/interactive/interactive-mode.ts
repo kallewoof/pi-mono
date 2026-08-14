@@ -2375,6 +2375,13 @@ export class InteractiveMode {
 		stopThemeWatcher();
 		this.stop("transcript");
 		await flushStdout();
+		// showError only queues a render, and in regular mode stop() makes every later render bail,
+		// so the user would see pi vanish with no explanation. Print after the TUI has released the
+		// terminal so the failure survives the exit.
+		console.error(`${prefix}: ${message}`);
+		if (error instanceof Error && error.stack) {
+			console.error(error.stack);
+		}
 		process.exit(1);
 	}
 
