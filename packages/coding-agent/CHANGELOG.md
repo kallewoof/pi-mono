@@ -7,6 +7,10 @@
 - Added `maxWidgetLines` setting to configure how many lines an extension/hook widget renders before `... (widget truncated)` (default: 100). See [Settings](docs/settings.md).
 - Added a `patch` tool that retries the most recent tool call with only the given arguments replaced, so models can recover from small mistakes (wrong path, stray flag, typo) without resending large arguments such as file contents. When a tool call fails and carried a large argument, the error result now advertises this retry path.
 
+### Fixed
+
+- Fixed the `read` tool's non-vision note to also appear after an endpoint has rejected image input at runtime, not just when the model catalog says the model is text-only.
+
 ## [1.12.0] - 2026-12-25
 
 ### Changed
