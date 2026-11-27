@@ -52,6 +52,12 @@ Events emitted by a named context session carry `"context"` in the JSON line:
 
 Events from the default session (no `"context"` field) are unchanged.
 
+Extension UI requests (`extension_ui_request`) raised by an extension running in a named context session carry the same field, so the client can ask the right conversation. This matters for turns the client did not start itself, such as a scheduled prompt: without the tag there is no way to tell which context is waiting for the answer. Reply with `extension_ui_response` as usual; responses are matched by `id`, so they need no `context`.
+
+```json
+{"type": "extension_ui_request", "id": "…", "method": "select", "title": "Pick one", "options": ["a", "b"], "context": "Family"}
+```
+
 ## Context-Routed Commands
 
 These commands are routed to the named session when `"context"` is present:
