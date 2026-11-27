@@ -140,6 +140,9 @@ interface RuntimeHostResult {
 	createdSessions: AgentSession[];
 	/** Isolated sessions that rpc-mode called bindExtensions() on, in call order. */
 	boundSessions: AgentSession[];
+	/** Latest bindings rpc-mode handed each session (default and isolated). */
+	bindingsBySession: Map<AgentSession, ExtensionBindings>;
+	mainSession: AgentSession;
 }
 
 async function createRuntimeHostInDir(sessionsDir: string, options: RuntimeHostOptions): Promise<RuntimeHostResult> {
@@ -190,6 +193,16 @@ async function createRuntimeHostInDir(sessionsDir: string, options: RuntimeHostO
 
 	const createdSessions: AgentSession[] = [];
 	const boundSessions: AgentSession[] = [];
+	const bindingsBySession = new Map<AgentSession, ExtensionBindings>();
+
+	const recordBindings = (s: AgentSession): void => {
+		const bind = s.bindExtensions.bind(s);
+		s.bindExtensions = async (bindings: ExtensionBindings) => {
+			bindingsBySession.set(s, bindings);
+			await bind(bindings);
+		};
+	};
+	recordBindings(mainSession);
 
 	// Record bindExtensions() so tests can assert that *every* isolated session
 	// rpc-mode hands out gets its extensions wired (session_start, UI and
@@ -197,6 +210,7 @@ async function createRuntimeHostInDir(sessionsDir: string, options: RuntimeHostO
 	// use. A replacement session that skips it looks fine until an extension
 	// needs its per-session state.
 	const trackBinding = (s: AgentSession): AgentSession => {
+		recordBindings(s);
 		const bind = s.bindExtensions.bind(s);
 		s.bindExtensions = async (bindings: ExtensionBindings) => {
 			boundSessions.push(s);
@@ -244,6 +258,8 @@ async function createRuntimeHostInDir(sessionsDir: string, options: RuntimeHostO
 		runtimeHost,
 		createdSessions,
 		boundSessions,
+		bindingsBySession,
+		mainSession,
 		cleanup: async () => {
 			for (const s of createdSessions) {
 				try {
@@ -268,26 +284,28 @@ interface StartedRpcMode {
 	cleanup: () => Promise<void>;
 	createdSessions: AgentSession[];
 	boundSessions: AgentSession[];
+	bindingsBySession: Map<AgentSession, ExtensionBindings>;
+	mainSession: AgentSession;
 }
 
 async function startRpcModeInDir(sessionsDir: string, options: RuntimeHostOptions): Promise<StartedRpcMode> {
 	rpcIo.outputLines = [];
 	rpcIo.lineHandler = undefined;
 
-	const { runtimeHost, cleanup, createdSessions, boundSessions } = await createRuntimeHostInDir(sessionsDir, options);
+	const { runtimeHost, cleanup, createdSessions, boundSessions, bindingsBySession, mainSession } =
+		await createRuntimeHostInDir(sessionsDir, options);
 	void runRpcMode(runtimeHost);
 	await vi.waitFor(() => expect(rpcIo.lineHandler).toBeDefined());
 
-	return { lineHandler: rpcIo.lineHandler!, cleanup, createdSessions, boundSessions };
+	return { lineHandler: rpcIo.lineHandler!, cleanup, createdSessions, boundSessions, bindingsBySession, mainSession };
 }
 
 async function startRpcMode(options: RuntimeHostOptions): Promise<StartedRpcMode & { sessionsDir: string }> {
 	const sessionsDir = join(tmpdir(), `pi-ctx-sessions-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-	const { lineHandler, cleanup, createdSessions, boundSessions } = await startRpcModeInDir(sessionsDir, options);
+	const started = await startRpcModeInDir(sessionsDir, options);
+	const { cleanup } = started;
 	return {
-		lineHandler,
-		createdSessions,
-		boundSessions,
+		...started,
 		cleanup: async () => {
 			await cleanup();
 			if (existsSync(sessionsDir)) rmSync(sessionsDir, { recursive: true });
@@ -458,6 +476,54 @@ describe("RPC multi-context", () => {
 					expect(["Alpha", "Beta"]).toContain(e.context);
 				}
 			}
+		} finally {
+			await cleanup();
+		}
+	});
+
+	// --------------------------------------------------------------------------
+	// Extension UI requests
+	// --------------------------------------------------------------------------
+
+	it("extension UI requests from a context session carry its context name", async () => {
+		// A multi-context client can only route a dialog to the right conversation
+		// if the request says which context raised it. This matters most for turns
+		// the client did not start itself, such as a scheduled prompt.
+		const { lineHandler, cleanup, createdSessions, bindingsBySession } = await startRpcMode({
+			withAuth: true,
+			responseDelayMs: 0,
+		});
+		try {
+			lineHandler(JSON.stringify({ id: "ui-ctx-1", type: "get_state", context: "Asker" }));
+			await vi.waitFor(waitForResponse("ui-ctx-1"));
+			const ui = bindingsBySession.get(createdSessions[0])?.uiContext;
+			expect(ui).toBeDefined();
+
+			const answer = ui!.select("Pick one", ["a", "b"]);
+			ui!.notify("heads up");
+			ui!.setStatus("k", "v");
+
+			const requests = () => parseOutputLines(rpcIo.outputLines).filter((r) => r.type === "extension_ui_request");
+			await vi.waitFor(() => expect(requests()).toHaveLength(3));
+			for (const r of requests()) expect(r.context).toBe("Asker");
+
+			const select = requests().find((r) => r.method === "select")!;
+			lineHandler(JSON.stringify({ type: "extension_ui_response", id: select.id, value: "b" }));
+			await expect(answer).resolves.toBe("b");
+		} finally {
+			await cleanup();
+		}
+	});
+
+	it("extension UI requests from the default session have no context field", async () => {
+		const { cleanup, bindingsBySession, mainSession } = await startRpcMode({ withAuth: true, responseDelayMs: 0 });
+		try {
+			const ui = bindingsBySession.get(mainSession)?.uiContext;
+			expect(ui).toBeDefined();
+			ui!.notify("heads up");
+			const requests = parseOutputLines(rpcIo.outputLines).filter((r) => r.type === "extension_ui_request");
+			expect(requests).toHaveLength(1);
+			expect("context" in requests[0]).toBe(false);
 		} finally {
 			await cleanup();
 		}

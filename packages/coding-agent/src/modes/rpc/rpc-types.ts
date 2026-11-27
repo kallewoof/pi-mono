@@ -260,8 +260,11 @@ export type RpcResponse =
 // Extension UI Events (stdout)
 // ============================================================================
 
-/** Emitted when an extension needs user input */
-export type RpcExtensionUIRequest =
+/**
+ * Emitted when an extension needs user input. `context` names the context session
+ * whose extension raised the request; absent for the default session.
+ */
+export type RpcExtensionUIRequest = { context?: string } & (
 	| { type: "extension_ui_request"; id: string; method: "select"; title: string; options: string[]; timeout?: number }
 	| { type: "extension_ui_request"; id: string; method: "confirm"; title: string; message: string; timeout?: number }
 	| {
@@ -296,7 +299,8 @@ export type RpcExtensionUIRequest =
 			widgetPlacement?: "aboveEditor" | "belowEditor";
 	  }
 	| { type: "extension_ui_request"; id: string; method: "setTitle"; title: string }
-	| { type: "extension_ui_request"; id: string; method: "set_editor_text"; text: string };
+	| { type: "extension_ui_request"; id: string; method: "set_editor_text"; text: string }
+);
 
 // ============================================================================
 // Extension UI Commands (stdin)

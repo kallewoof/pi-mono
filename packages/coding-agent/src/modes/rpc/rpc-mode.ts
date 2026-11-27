@@ -102,8 +102,17 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 	// SIGTERM/SIGHUP received so far. Only a repeated signal forces exit during shutdown.
 	let signalCount = 0;
 
+	// Tag a UI request with the context session that raised it, so a multi-context
+	// client knows which conversation to ask. Without the tag a request is
+	// indistinguishable across contexts, and one raised by a turn the client did
+	// not start (e.g. a scheduled prompt) cannot be routed at all.
+	const outputUIRequest = (contextName: string | undefined, request: RpcExtensionUIRequest) => {
+		output(contextName === undefined ? request : { ...request, context: contextName });
+	};
+
 	/** Helper for dialog methods with signal/timeout support */
 	function createDialogPromise<T>(
+		contextName: string | undefined,
 		opts: ExtensionUIDialogOptions | undefined,
 		defaultValue: T,
 		request: Record<string, unknown>,
@@ -141,32 +150,45 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 				},
 				reject,
 			});
-			output({ type: "extension_ui_request", id, ...request } as RpcExtensionUIRequest);
+			outputUIRequest(contextName, { type: "extension_ui_request", id, ...request } as RpcExtensionUIRequest);
 		});
 	}
 
 	/**
-	 * Create an extension UI context that uses the RPC protocol.
+	 * Create an extension UI context that uses the RPC protocol. `contextName` is the
+	 * named context session it belongs to (undefined for the default session).
 	 */
-	const createExtensionUIContext = (): ExtensionUIContext => ({
+	const createExtensionUIContext = (contextName?: string): ExtensionUIContext => ({
 		select: (title, options, opts) =>
-			createDialogPromise(opts, undefined, { method: "select", title, options, timeout: opts?.timeout }, (r) =>
-				"cancelled" in r && r.cancelled ? undefined : "value" in r ? r.value : undefined,
+			createDialogPromise(
+				contextName,
+				opts,
+				undefined,
+				{ method: "select", title, options, timeout: opts?.timeout },
+				(r) => ("cancelled" in r && r.cancelled ? undefined : "value" in r ? r.value : undefined),
 			),
 
 		confirm: (title, message, opts) =>
-			createDialogPromise(opts, false, { method: "confirm", title, message, timeout: opts?.timeout }, (r) =>
-				"cancelled" in r && r.cancelled ? false : "confirmed" in r ? r.confirmed : false,
+			createDialogPromise(
+				contextName,
+				opts,
+				false,
+				{ method: "confirm", title, message, timeout: opts?.timeout },
+				(r) => ("cancelled" in r && r.cancelled ? false : "confirmed" in r ? r.confirmed : false),
 			),
 
 		input: (title, placeholder, opts) =>
-			createDialogPromise(opts, undefined, { method: "input", title, placeholder, timeout: opts?.timeout }, (r) =>
-				"cancelled" in r && r.cancelled ? undefined : "value" in r ? r.value : undefined,
+			createDialogPromise(
+				contextName,
+				opts,
+				undefined,
+				{ method: "input", title, placeholder, timeout: opts?.timeout },
+				(r) => ("cancelled" in r && r.cancelled ? undefined : "value" in r ? r.value : undefined),
 			),
 
 		notify(message: string, type?: "info" | "warning" | "error"): void {
 			// Fire and forget - no response needed
-			output({
+			outputUIRequest(contextName, {
 				type: "extension_ui_request",
 				id: crypto.randomUUID(),
 				method: "notify",
@@ -182,7 +204,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 
 		setStatus(key: string, text: string | undefined): void {
 			// Fire and forget - no response needed
-			output({
+			outputUIRequest(contextName, {
 				type: "extension_ui_request",
 				id: crypto.randomUUID(),
 				method: "setStatus",
@@ -210,7 +232,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		setWidget(key: string, content: unknown, options?: ExtensionWidgetOptions): void {
 			// Only support string arrays in RPC mode - factory functions are ignored
 			if (content === undefined || Array.isArray(content)) {
-				output({
+				outputUIRequest(contextName, {
 					type: "extension_ui_request",
 					id: crypto.randomUUID(),
 					method: "setWidget",
@@ -232,7 +254,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 
 		setTitle(title: string): void {
 			// Fire and forget - host can implement terminal title control
-			output({
+			outputUIRequest(contextName, {
 				type: "extension_ui_request",
 				id: crypto.randomUUID(),
 				method: "setTitle",
@@ -252,7 +274,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 
 		setEditorText(text: string): void {
 			// Fire and forget - host can implement editor control
-			output({
+			outputUIRequest(contextName, {
 				type: "extension_ui_request",
 				id: crypto.randomUUID(),
 				method: "set_editor_text",
@@ -281,7 +303,13 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 					},
 					reject,
 				});
-				output({ type: "extension_ui_request", id, method: "editor", title, prefill } as RpcExtensionUIRequest);
+				outputUIRequest(contextName, {
+					type: "extension_ui_request",
+					id,
+					method: "editor",
+					title,
+					prefill,
+				} as RpcExtensionUIRequest);
 			});
 		},
 
@@ -357,8 +385,8 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		writeDiagnosticsToStderr(runtimeHost.takeUnreportedDiagnostics());
 	});
 
-	const buildSessionBindings = (target: AgentSession): ExtensionBindings => ({
-		uiContext: createExtensionUIContext(),
+	const buildSessionBindings = (target: AgentSession, contextName?: string): ExtensionBindings => ({
+		uiContext: createExtensionUIContext(contextName),
 		mode: "rpc",
 		commandContextActions: {
 			waitForIdle: () => target.waitForIdle(),
@@ -502,7 +530,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		// cross-context routing handlers used by extensions like pi-schedule-prompt).
 		// Without this, extensions like mcp-adapter never initialize their state
 		// and report "MCP not initialized" when called from this context.
-		await ctxSession.bindExtensions(buildSessionBindings(ctxSession));
+		await ctxSession.bindExtensions(buildSessionBindings(ctxSession, contextName));
 
 		return ctxSession;
 	};
