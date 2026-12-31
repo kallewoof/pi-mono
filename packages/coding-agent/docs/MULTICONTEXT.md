@@ -68,6 +68,7 @@ These commands are routed to the named session when `"context"` is present:
 | `steer` | Steers the named context's running agent |
 | `follow_up` | Queues a follow-up in the named context |
 | `abort` | Aborts the named context's current operation |
+| `clear_queue` | Clears the named context's queued steering and follow-up messages, and returns them |
 | `get_state` | Returns state of the named context; includes `"context"` in `data` |
 | `get_messages` | Returns messages from the named context |
 | `get_session_stats` | Returns token/cost stats for the named context |

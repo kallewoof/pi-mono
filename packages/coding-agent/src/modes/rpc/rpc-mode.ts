@@ -614,7 +614,8 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			}
 
 			case "clear_queue": {
-				return success(id, "clear_queue", session.clearQueue());
+				const activeSession = contextName ? await getOrCreateContextSession(contextName) : session;
+				return success(id, "clear_queue", activeSession.clearQueue());
 			}
 
 			case "new_session": {

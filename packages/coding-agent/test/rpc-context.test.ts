@@ -946,6 +946,41 @@ describe("RPC multi-context", () => {
 		}
 	});
 
+	it("clear_queue with context clears only that context session's queue", async () => {
+		// `abort` leaves queued messages in place, so a client that aborts a context's turn
+		// needs clear_queue to reach the same session, or the next prompt delivers them.
+		const { lineHandler, cleanup } = await startRpcMode({ withAuth: true, responseDelayMs: 500 });
+		try {
+			lineHandler(
+				JSON.stringify({ id: "cq-prompt", type: "prompt", message: "long response", context: "QueueCtx" }),
+			);
+			await vi.waitFor(waitForResponse("cq-prompt"));
+			lineHandler(
+				JSON.stringify({
+					id: "cq-steer",
+					type: "prompt",
+					message: "steered while running",
+					streamingBehavior: "steer",
+					context: "QueueCtx",
+				}),
+			);
+			await vi.waitFor(waitForResponse("cq-steer"));
+			expect(getResponseData(getResponseById(rpcIo.outputLines, "cq-steer")!).disposition).toBe("queued");
+
+			lineHandler(JSON.stringify({ id: "cq-default", type: "clear_queue" }));
+			await vi.waitFor(waitForResponse("cq-default"));
+			expect(getResponseData(getResponseById(rpcIo.outputLines, "cq-default")!).steering).toEqual([]);
+
+			lineHandler(JSON.stringify({ id: "cq-ctx", type: "clear_queue", context: "QueueCtx" }));
+			await vi.waitFor(waitForResponse("cq-ctx"));
+			expect(getResponseData(getResponseById(rpcIo.outputLines, "cq-ctx")!).steering).toEqual([
+				"steered while running",
+			]);
+		} finally {
+			await cleanup();
+		}
+	});
+
 	// --------------------------------------------------------------------------
 	// Persistence: contexts.json
 	// --------------------------------------------------------------------------
